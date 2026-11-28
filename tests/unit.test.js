@@ -2502,34 +2502,38 @@ test('sessions, health, and reset follow the admin rule and reset omits prompt t
   assert.equal(evil.status, 403, evil.text);
   assert.equal(evil.json.error.type, 'cors_error');
 
-  const ownUid = typeof process.getuid === 'function' ? process.getuid() : 0;
-  const restoreForeign = serverInternals.useLocalCallerPeerCred(() => ({ inodeResolved: true, peerUid: ownUid + 1 }));
-  try {
-    for (const [method, pathName] of [['GET', '/v1/models'], ['GET', '/health'], ['GET', '/admin/accounts'], ['POST', '/reset-session?agent=boundary-agent']]) {
-      const blocked = await localHttp(port, method, pathName);
-      assert.equal(blocked.status, 403, `${method} ${pathName} ${blocked.text}`);
-      assert.equal(blocked.json.error.type, 'local_caller_forbidden');
-      assert.equal(blocked.json.accounts, undefined);
-      assert.doesNotMatch(blocked.text, /BOUNDARY_SECRET_PROMPT_9f3a/);
+  // The live peer-UID hook is Linux-specific; the pure decision helper above
+  // covers the other platforms without pretending Darwin has SO_PEERCRED.
+  if (process.platform === 'linux') {
+    const ownUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+    const restoreForeign = serverInternals.useLocalCallerPeerCred(() => ({ inodeResolved: true, peerUid: ownUid + 1 }));
+    try {
+      for (const [method, pathName] of [['GET', '/v1/models'], ['GET', '/health'], ['GET', '/admin/accounts'], ['POST', '/reset-session?agent=boundary-agent']]) {
+        const blocked = await localHttp(port, method, pathName);
+        assert.equal(blocked.status, 403, `${method} ${pathName} ${blocked.text}`);
+        assert.equal(blocked.json.error.type, 'local_caller_forbidden');
+        assert.equal(blocked.json.accounts, undefined);
+        assert.doesNotMatch(blocked.text, /BOUNDARY_SECRET_PROMPT_9f3a/);
+      }
+      const chatBlocked = await localHttp(port, 'POST', '/v1/chat/completions', {
+        headers: { origin: 'http://127.0.0.1:3000' },
+        body: { model: 'deepseek-v4-flash', messages: [{ role: 'user', content: 'hello' }] },
+      });
+      assert.equal(chatBlocked.status, 403, chatBlocked.text);
+      assert.equal(chatBlocked.json.error.type, 'local_caller_forbidden');
+    } finally {
+      restoreForeign();
     }
-    const chatBlocked = await localHttp(port, 'POST', '/v1/chat/completions', {
-      headers: { origin: 'http://127.0.0.1:3000' },
-      body: { model: 'deepseek-v4-flash', messages: [{ role: 'user', content: 'hello' }] },
-    });
-    assert.equal(chatBlocked.status, 403, chatBlocked.text);
-    assert.equal(chatBlocked.json.error.type, 'local_caller_forbidden');
-  } finally {
-    restoreForeign();
-  }
 
-  const restoreUnread = serverInternals.useLocalCallerPeerCred(() => ({ inodeResolved: false, peerUid: null }));
-  try {
-    const unread = await localHttp(port, 'GET', '/health');
-    assert.equal(unread.status, 403, unread.text);
-    assert.equal(unread.json.error.type, 'local_caller_forbidden');
-    assert.equal(unread.json.accounts, undefined);
-  } finally {
-    restoreUnread();
+    const restoreUnread = serverInternals.useLocalCallerPeerCred(() => ({ inodeResolved: false, peerUid: null }));
+    try {
+      const unread = await localHttp(port, 'GET', '/health');
+      assert.equal(unread.status, 403, unread.text);
+      assert.equal(unread.json.error.type, 'local_caller_forbidden');
+      assert.equal(unread.json.accounts, undefined);
+    } finally {
+      restoreUnread();
+    }
   }
 });
 
